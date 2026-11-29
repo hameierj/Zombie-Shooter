@@ -8,6 +8,7 @@ const C = M.CONFIG;
 const SAVE_KEY = 'zombie-idle-save-v4';   // unchanged so existing saves are always found and upgraded
 const STASH_CAP = 60;
 
+type AutoCat = 'zombies' | 'units' | 'tree' | 'globals';
 export interface SaveData {
   version: 6;
   dna: DnaMap;                       // ln amount of each DNA colour
@@ -291,8 +292,8 @@ export class Game {
   }
   // ---------- auto-buy (unlocked by beating Horde 10) ----------
   static readonly AUTO_HORDE = 10;
-  /** The keep-up auto-buy holds: ×1. Whenever the squad has spare damage, zombies get raised first (bringing in more DNA),
-   * as long as each purchase leaves keep-up at AUTO_KEEP or more; otherwise troops, globals and passives are bought. */
+  /** Auto-buy takes turns between zombies, troops, tree and globals (troops every other turn while the next horde isn't
+   * winnable yet); a zombie buy must leave keep-up at AUTO_KEEP or more. */
   static readonly AUTO_KEEP = 1;
   /** Auto-buy only saves up for a zombie upgrade that's at most this many seconds of income away. */
   static readonly AUTO_SAVE_SEC = 30;
@@ -318,6 +319,8 @@ export class Game {
    * the player (a choice of tracks); zombie ultimates, evolutions, hires, unit upgrades and global upgrades are bought. */
   /** True while the auto-buyer is shopping, so the UI shows a small notice instead of pausing on a reveal card. */
   autoBuying = false;
+  /** Whose turn it is in the auto-buy rotation (see autoBuyPass). */
+  private autoTurn = 0;
   autoBuyTick() {
     const a = this.autoLive;
     if (!this.autoUnlocked || !this.autoAny) return 0;
@@ -327,31 +330,31 @@ export class Game {
   private autoBuyPass(a: { zombies: boolean; units: boolean; globals: boolean; tree?: boolean }) {
     let bought = 0;
     for (let guard = 0; guard < 25; guard++) {
-      type Opt = { col: M.ColourId; ln: number; go: () => void; z?: () => Strains };
+      type Opt = { col: M.ColourId; ln: number; go: () => void; z?: () => Strains; cat: AutoCat };
       const opts: Opt[] = [];
       if (a.zombies) {
         for (const z of M.activeStrains(this.s.strains)) {
           const x = this.s.strains[z], col = M.familyOf(z), with_ = (y: Partial<M.StrainState>) => () => ({ ...this.s.strains, [z]: { ...this.s.strains[z], ...y } });
-          if (x.tier === x.maxTier && x.maxTier < M.tierCapOf(z)) opts.push({ col, ln: this.tierCost(z), go: () => this.raiseTier(z), z: with_({ tier: x.tier + 1, maxTier: x.maxTier + 1 }) });
-          if (x.spawn < C.spawnMax) opts.push({ col, ln: this.spawnCost(z), go: () => this.buySpawn(z), z: with_({ spawn: x.spawn + 1 }) });
-          if (M.zombieUltReady(x)) opts.push({ col, ln: this.zombieUltCost(z), go: () => this.zombieUlt(z), z: with_({ ult: true }) });
+          if (x.tier === x.maxTier && x.maxTier < M.tierCapOf(z)) opts.push({ col, ln: this.tierCost(z), go: () => this.raiseTier(z), cat: 'zombies', z: with_({ tier: x.tier + 1, maxTier: x.maxTier + 1 }) });
+          if (x.spawn < C.spawnMax) opts.push({ col, ln: this.spawnCost(z), go: () => this.buySpawn(z), cat: 'zombies', z: with_({ spawn: x.spawn + 1 }) });
+          if (M.zombieUltReady(x)) opts.push({ col, ln: this.zombieUltCost(z), go: () => this.zombieUlt(z), cat: 'zombies', z: with_({ ult: true }) });
         }
         for (const z of M.ZOMBIE_IDS) {
           const u = M.strainById(z).unlock;
-          if (u && this.releaseReady(z) && !this.s.strains[z].unlocked) opts.push({ col: M.familyOf(u.from), ln: this.releaseCost(z), go: () => this.release(z), z: () => ({ ...this.s.strains, [z]: { ...this.s.strains[z], unlocked: true } }) });
+          if (u && this.releaseReady(z) && !this.s.strains[z].unlocked) opts.push({ col: M.familyOf(u.from), ln: this.releaseCost(z), go: () => this.release(z), cat: 'zombies', z: () => ({ ...this.s.strains, [z]: { ...this.s.strains[z], unlocked: true } }) });
         }
       }
       if (a.units) {
         for (const c of M.CLASSES) {
           const id = c.id, u = this.s.units[id];
-          if (this.classUnlocked(id) && u.count < this.unitCap) opts.push({ col: c.primary, ln: this.hireCost(id), go: () => this.hire(id) });
+          if (this.classUnlocked(id) && u.count < this.unitCap) opts.push({ col: c.primary, ln: this.hireCost(id), go: () => this.hire(id), cat: 'units' });
           if (!u.count) continue;
-          for (const n of M.UNIT_NODES) { const ns = this.node(id, n.id); if (!ns.maxed && !ns.locked) opts.push({ col: ns.colour, ln: ns.lnCost, go: () => this.buyNode(id, n.id, 1) }); }
+          for (const n of M.UNIT_NODES) { const ns = this.node(id, n.id); if (!ns.maxed && !ns.locked) opts.push({ col: ns.colour, ln: ns.lnCost, go: () => this.buyNode(id, n.id, 1), cat: 'units' }); }
         }
       }
       if (a.globals) {
-        for (const c of M.COLOURS) if (M.globalOpen(this.s.strains, c) && !this.globalMaxed(c)) opts.push({ col: c, ln: this.globalCost(c), go: () => this.buyGlobal(c, 1) });
-        if (this.canBuyScavenger()) { const l = this.scavengerLevel(); opts.push({ col: 'shambler', ln: M.lnScavengerCost('shambler', l), go: () => this.buyScavenger() }); }
+        for (const c of M.COLOURS) if (M.globalOpen(this.s.strains, c) && !this.globalMaxed(c)) opts.push({ col: c, ln: this.globalCost(c), go: () => this.buyGlobal(c, 1), cat: 'globals' });
+        if (this.canBuyScavenger()) { const l = this.scavengerLevel(); opts.push({ col: 'shambler', ln: M.lnScavengerCost('shambler', l), go: () => this.buyScavenger(), cat: 'globals' }); }
       }
       // Evolutions are mandatory and happen on their own (see the UI); a colour one of them is waiting on is saved for it.
       const held = new Set<M.ColourId>();
@@ -363,24 +366,37 @@ export class Game {
       const zombiesOnly = a.zombies && !a.units && !a.globals && !a.tree;
       if (a.tree) {   // passives: every node in a region costs the same, so take open ones in the tree's own order
         const seen = new Set<string>();
-        for (const n of TREE) { if (!this.canAllocate(n.id)) continue; const col = this.treeColour(n.id); if (seen.has(col)) continue; seen.add(col); opts.push({ col, ln: this.treeCost(n.id), go: () => this.allocate(n.id) }); }
+        for (const n of TREE) { if (!this.canAllocate(n.id)) continue; const col = this.treeColour(n.id); if (seen.has(col)) continue; seen.add(col); opts.push({ col, ln: this.treeCost(n.id), go: () => this.allocate(n.id), cat: 'tree' }); }
       }
       let any = false;
       const rates = this.lnDnaPerSec();
+      // Take turns: zombies → troops → tree → globals, round and round, so no category starves (right after a prestige
+      // the perks make the stream easy, and zombie upgrades used to win every time while the squad fell behind).
+      // While the next horde isn't winnable yet (War Drums on), troops get every other turn: hordes and their bosses need
+      // firepower, which keep-up (the stream) doesn't measure.
+      const hordeWaits = !!this.fx.autoHorde && this.s.autoHordeOn && this.hordeOdds() < this.autoHordeNeeds;
+      const cycle: AutoCat[] = hordeWaits ? ['units', 'zombies', 'units', 'tree', 'units', 'globals'] : ['zombies', 'units', 'tree', 'globals'];
       for (const col of M.COLOURS) {
         if (held.has(col)) continue;
         // Keep-up is checked per purchase (an earlier colour's buy this pass may have changed it).
         const k = this.keepUp();
-        // Zombies alone (every other switch off) is the player's call: no keep-up limit, the cheapest zombie buy each time.
-        const zs = opts.filter((x) => x.col === col && x.z && (zombiesOnly || (k > Game.AUTO_KEEP && this.keepUp(x.z()) >= Game.AUTO_KEEP))).sort((p, q) => p.ln - q.ln);
-        let o: Opt | undefined;
-        // Too easy: zombies first. If the cheapest one isn't affordable yet, the colour saves up for it, but only when it's
-        // within ~30 s of income; anything further off would stall the run (e.g. a pricey spawn level right after prestige),
-        // so the DNA goes to troops, globals and passives meanwhile, which is what makes the next zombie buy possible.
+        // A zombie buy must leave keep-up at ×1 or more (unless Zombies is the only switch on: then it's the player's call).
+        const zOk = (x: Opt) => zombiesOnly || (k > Game.AUTO_KEEP && this.keepUp(x.z!()) >= Game.AUTO_KEEP);
         const near = (x: Opt) => this.canAfford(col, x.ln) || x.ln <= M.logAdd(this.dna(col), rates[col] + Math.log(Game.AUTO_SAVE_SEC));
-        if (zs.length && (zombiesOnly || near(zs[0]))) o = zs[0];
-        else o = opts.filter((x) => x.col === col && !x.z).sort((p, q) => p.ln - q.ln)[0] ?? zs[0];   // troops, globals and passives
-        if (o && this.canAfford(col, o.ln)) { const before = this.dna(col); o.go(); if (this.dna(col) < before || o.ln === -Infinity) { any = true; bought++; } }
+        const start = this.autoTurn % cycle.length;
+        for (let i = 0; i < cycle.length; i++) {
+          const at = (start + i) % cycle.length, cat = cycle[at];
+          const o = opts.filter((x) => x.col === col && x.cat === cat && (cat !== 'zombies' || zOk(x))).sort((p, q) => p.ln - q.ln)[0];
+          if (!o) continue;
+          if (this.canAfford(col, o.ln)) {
+            const before = this.dna(col); o.go();
+            if (this.dna(col) < before || o.ln === -Infinity) { any = true; bought++; this.autoTurn = at + 1; }
+            break;
+          }
+          // its turn but not affordable yet: save up for it if it's within ~30 s of income (so pricier upgrades still
+          // happen), otherwise let the next category have the turn (a far-off price would stall the run)
+          if (near(o)) break;
+        }
       }
       if (!any) break;
     }
