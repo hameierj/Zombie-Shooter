@@ -1610,3 +1610,16 @@ body:has(#nudge.in) #toasts { bottom: calc(var(--tabs-h) + 12px + var(--nudge-h,
 .cloud-box { padding: 10px 12px; margin-bottom: 12px; border-radius: 12px; border: 1px solid var(--line); background: rgba(255,255,255,.03); }
 .cloud-box.todo { border-color: rgba(255,211,77,.55); background: rgba(255,211,77,.07); }
 .cloud-box p { margin: 0 0 8px; }
+/* Settings → Saves → Account */
+.acct-box { padding: 10px 12px; margin-bottom: 12px; border-radius: 12px; border: 1px solid rgba(94,227,140,.45); background: rgba(94,227,140,.06); }
+.acct-box.in { border-color: var(--line); background: rgba(255,255,255,.03); }
+.acct-box p { margin: 0 0 8px; }
+.acct-box .trow { padding: 0 0 8px; border: 0; background: none; }
+.auth-form { display: grid; gap: 10px; margin: 8px 0; }
+.auth-form label { display: grid; gap: 4px; font: 600 13px Inter, system-ui, sans-serif; color: var(--muted); }
+.auth-form input { min-height: 44px; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--line); background: #0e100d; color: var(--text); font: 16px Inter, system-ui, sans-serif; }
+.auth-form input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+.auth-form .au-msg { min-height: 1.2em; margin: 0; }
+.auth-form .btn { min-height: 46px; }
+.auth-alt { margin-bottom: 6px; }
+.auth-form input, #rc-in { -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; }

@@ -7,7 +7,8 @@ import { evoUp, playEvolution, setEvoNotice } from './evolve.ts';
 import { coachUp } from './tutorial.ts';
 import { canRename, commanderScene, getPlayer, leaderboardHtml, leaderboardPageHtml, maybeCommanderScene, maybeSoundtrackScene, checkRecords, partyDone, recordsPending, resetRecords, sendReport, syncBoard, syncRecords, takeRecords } from './leader.ts';
 import { celebrate } from './party.ts';
-import { cloudState, codeCopied, fetchBackup, initCloud, lastBackup, markCodeCopied, recoveryCode } from './cloud.ts';
+import { cloudState, codeCopied, fetchBackup, initCloud, lastBackup, markCodeCopied, recoveryCode, accountState, accountAt, accountBackup, accountGames, accountGame, ensureCloudId, backupNow, type AccountGame } from './cloud.ts';
+import { signedIn, signIn, signUp, signOut, sendReset, setPassword, takeLinkSession, onAuthChange } from './auth.ts';
 import { titleUp } from './title.ts';
 import { showRanges, setShowRanges, showFps, setShowFps, skipAnims, setSkipAnims, graphics, setGraphics, type Graphics } from '../core/prefs';
 import { getFxLevel } from '../game/BattleScene.ts';
@@ -201,6 +202,12 @@ export function initUI() {
   setInterval(refresh, 300);
   setInterval(tickNudge, 500);
   initCloud();
+  // back from an emailed link: a password reset asks for the new password; a confirmed sign-up opens the account
+  const link = takeLinkSession();
+  if (link === 'recovery') window.setTimeout(openNewPassword, 600);
+  else if (link === 'signup') window.setTimeout(() => void afterSignIn(), 600);
+  else if (link === 'error') window.setTimeout(() => openAuth('in', 'That link has expired or was already used. Sign in, or ask for a new reset email.'), 600);
+  onAuthChange(() => { if (!$('#modal').hidden && document.querySelector('.acct-box')) openSettingsKeep(); });
   // toasts sit just above the hint card when it's showing (see #toasts in styles.css), so they need its real height
   new ResizeObserver(() => document.body.style.setProperty('--nudge-h', `${$('#nudge').offsetHeight}px`)).observe($('#nudge'));
   setInterval(tickCombo, 100);
@@ -404,6 +411,11 @@ function act(d: ActionData): boolean {
     case 'ult-pick': if (game.evolveUnit(cls, arg === '1' ? 1 : 0)) closeModal(); else openUlt(cls); break;
     case 'export': exportSave(); break;
     case 'cloud-code': openRecoveryCode(); break;
+    case 'acct-in': openAuth('in'); break;
+    case 'acct-up': openAuth('up'); break;
+    case 'acct-out': void signOut().then(() => openSettings()); break;
+    case 'acct-games': void openAccountGames(); break;
+    case 'acct-load': void loadAccountGame(arg); break;
     case 'cloud-restore': openCloudRestore(); break;
     case 'saves': openSettings(); break;
     case 'slot-play': playSlot(arg); break;
@@ -1075,6 +1087,7 @@ function openSettings() {
       <button class="btn grow newgame" data-action="new-game">＋ Start a new game</button>
       <p class="sub small">Your game saves automatically. Each slot holds its own game: switch any time, and the one you leave is kept where it was.</p>
       <div class="slots">${[...SLOTS, 'backup'].map(slotHtml).join('')}</div>
+      ${accountHtml()}
       ${cloudHtml()}
       <h5>Move to another device</h5>
       <div class="row"><button class="btn ghost grow" data-action="export">Copy save code</button><button class="btn ghost grow" data-action="import">Paste save code</button></div>
@@ -1258,6 +1271,110 @@ function slotAction(kind: string, id: string) {
     confirmBox(`Delete ${slotName(id)}?`, `${sum && sum !== 'bad' ? `<b>${sum.line}</b> will be deleted.` : 'This save will be deleted.'} Your current game is not affected.`, 'Delete', 'slot-clear-yes', id, true);
   }
 }
+/** Settings → Saves → Account: sign in with email + password so every game is saved to the account. */
+function accountHtml() {
+  const u = signedIn();
+  if (!u) return `<h5>Account</h5>
+      <div class="acct-box"><p class="sub small">Make a free account (just an email and a password) and every game you play is saved to it. On a new phone, sign in and pick up where you left off.</p>
+        <div class="row"><button class="btn grow" data-action="acct-up">Create account</button><button class="btn ghost grow" data-action="acct-in">Sign in</button></div></div>`;
+  const st = accountState(), at = accountAt();
+  const line = st === 'missing' ? 'Accounts aren’t switched on yet on the server.'
+    : st === 'older' ? '⚠️ Your account holds this game further along than this copy. Open <b>Your games</b> to load it, or keep playing: it saves again once this copy passes it.'
+    : st === 'error' ? 'Couldn’t reach your account just now; it keeps trying.'
+    : at ? `✓ This game was saved to your account ${ago(at)}.` : 'This game saves to your account every few minutes and when you leave.';
+  return `<h5>Account</h5>
+      <div class="acct-box in"><div class="trow static"><div><b>${esc(u.email)}</b><span>${line}</span></div></div>
+        <div class="row"><button class="btn grow" data-action="acct-games">Your games</button><button class="btn ghost" data-action="acct-out">Sign out</button></div></div>`;
+}
+function openAuth(mode: 'in' | 'up', note = '') {
+  const up = mode === 'up';
+  openModal(`<h3>${up ? 'Create an account' : 'Sign in'}</h3>
+    <p class="sub small">${note ? esc(note) : up ? 'Free. Every game you play gets saved to it, so you can carry on from any phone or computer.' : 'Your saved games come with you.'}</p>
+    <form class="auth-form" id="auth-form" novalidate>
+      <label>Email<input type="email" id="au-email" autocomplete="email" inputmode="email" autocapitalize="off" spellcheck="false" required></label>
+      <label>Password<input type="password" id="au-pass" autocomplete="${up ? 'new-password' : 'current-password'}" minlength="6" required></label>
+      <p class="sub small au-msg" id="au-msg" aria-live="polite"></p>
+      <button class="btn" type="submit" id="au-go">${up ? 'Create account' : 'Sign in'}</button>
+    </form>
+    <div class="row auth-alt">${up ? '<button class="btn ghost grow" data-action="acct-in">I have an account</button>' : '<button class="btn ghost grow" data-action="acct-up">Create an account</button><button class="btn ghost grow" type="button" id="au-forgot">Forgot password?</button>'}</div>
+    <div class="row"><button class="btn ghost grow" data-action="settings">Back</button></div>`);
+  const email = $<HTMLInputElement>('#au-email'), pass = $<HTMLInputElement>('#au-pass'), msg = $('#au-msg'), go = $<HTMLButtonElement>('#au-go');
+  window.setTimeout(() => email.focus(), 50);
+  $<HTMLFormElement>('#auth-form').onsubmit = async (e) => {
+    e.preventDefault();
+    if (!/^\S+@\S+\.\S+$/.test(email.value.trim())) { msg.textContent = 'Enter your email address.'; return; }
+    if (pass.value.length < 6) { msg.textContent = 'The password needs at least 6 characters.'; return; }
+    go.disabled = true; msg.textContent = up ? 'Creating your account…' : 'Signing in…';
+    const r = up ? await signUp(email.value, pass.value) : await signIn(email.value, pass.value);
+    go.disabled = false;
+    if ('error' in r) { msg.textContent = r.error; return; }
+    if ('confirm' in r && r.confirm) { msg.innerHTML = '<b>Almost there:</b> we sent you an email. Tap the link in it, and you’ll be signed in.'; return; }
+    await afterSignIn();
+  };
+  document.getElementById('au-forgot')?.addEventListener('click', async () => {
+    if (!/^\S+@\S+\.\S+$/.test(email.value.trim())) { msg.textContent = 'Type your email above first, then tap Forgot password.'; return; }
+    msg.textContent = 'Sending…';
+    const r = await sendReset(email.value);
+    msg.innerHTML = 'error' in r ? esc(r.error) : 'Check your email for a link to set a new password. It opens the game.';
+  });
+}
+/** Just signed in: save every game on this device to the account, then show the account's games (so a new phone can
+ * pick one), or go back to Settings if this device's games are the only ones. */
+async function afterSignIn() {
+  openModal('<h3>Signed in</h3><p class="sub small">Saving the games on this device to your account…</p>');
+  for (const id of [...SLOTS, 'backup']) {
+    if (id === activeSlot()) continue;
+    const sl = slotRead(id); if (!sl) continue;
+    try {
+      const sv = Game.decode(sl.code);
+      if (ensureCloudId(sv)) { const code = btoa(unescape(encodeURIComponent(JSON.stringify(sv)))); slotWrite(id, code); sl.code = code; }
+      await accountBackup(sl.code, sv);
+    } catch { /* a damaged slot is skipped */ }
+  }
+  await backupNow(true);
+  const list = await accountGames();
+  const mine = new Set([game.s.cloud?.id, ...[...SLOTS, 'backup'].map((id) => { try { const sl = slotRead(id); return sl ? Game.decode(sl.code).cloud?.id : undefined; } catch { return undefined; } })]);
+  if (Array.isArray(list) && list.some((g) => !mine.has(g.save_id))) { void openAccountGames(list); return; }
+  openSettings();
+}
+async function openAccountGames(pre?: AccountGame[]) {
+  if (!pre) openModal('<h3>Your games</h3><p class="sub small">Loading…</p>');
+  const list = pre ?? await accountGames();
+  if (!Array.isArray(list)) { openModal(`<h3>Your games</h3><p class="sub small">${esc(list.error)}</p><div class="row"><button class="btn ghost grow" data-action="settings">Back</button></div>`); return; }
+  const cur = game.s.cloud?.id;
+  const rows = list.map((g) => {
+    const here = g.save_id === cur;
+    return `<div class="slotrow ${here ? 'playing' : ''}"><div class="sl-main"><b>${esc(g.meta?.name || 'Unnamed commander')}</b>
+      <span>Best horde ${fmtInt(g.meta?.best ?? 0)}${g.meta?.runs ? ` · ${g.meta.runs} prestige${g.meta.runs === 1 ? '' : 's'}` : ''} · ${playTime(g.play_sec)} played</span>
+      <span class="when">${here ? 'Playing now' : `Saved ${ago(Date.parse(g.updated_at))}`}</span></div>
+      <div class="sl-btns">${here ? '<span class="sl-playing">▶ Playing</span>' : `<button class="btn sm" data-action="acct-load" data-arg="${esc(g.save_id)}">Load</button>`}</div></div>`;
+  }).join('');
+  openModal(`<h3>Your games</h3><p class="sub small">${list.length ? 'Every game you play while signed in is saved here. Loading one keeps the game you’re playing now in the Backup slot.' : 'No games saved yet. The one you’re playing saves in a few seconds.'}</p>
+    <div class="slots">${rows}</div><div class="row"><button class="btn ghost grow" data-action="settings">Back</button></div>`);
+}
+async function loadAccountGame(id: string) {
+  const r = await accountGame(id);
+  if (typeof r !== 'string') { openModal(`<h3>Your games</h3><p class="sub small">${esc(r.error)}</p><div class="row"><button class="btn ghost grow" data-action="acct-games">Back</button></div>`); return; }
+  try { Game.decode(r); } catch { openModal('<h3>Your games</h3><p class="sub small">That game couldn’t be read.</p><div class="row"><button class="btn ghost grow" data-action="acct-games">Back</button></div>'); return; }
+  loadCode(r, 'your account');
+}
+function openNewPassword() {
+  openModal(`<h3>Set a new password</h3><p class="sub small">${signedIn() ? `For ${esc(signedIn()!.email)}.` : ''}</p>
+    <form class="auth-form" id="np-form" novalidate><label>New password<input type="password" id="np-pass" autocomplete="new-password" minlength="6" required></label>
+    <p class="sub small au-msg" id="np-msg" aria-live="polite"></p><button class="btn" type="submit" id="np-go">Save password</button></form>`);
+  const pass = $<HTMLInputElement>('#np-pass'), msg = $('#np-msg'), go = $<HTMLButtonElement>('#np-go');
+  window.setTimeout(() => pass.focus(), 50);
+  $<HTMLFormElement>('#np-form').onsubmit = async (e) => {
+    e.preventDefault();
+    if (pass.value.length < 6) { msg.textContent = 'At least 6 characters.'; return; }
+    go.disabled = true; msg.textContent = 'Saving…';
+    const r = await setPassword(pass.value);
+    go.disabled = false;
+    if ('error' in r) { msg.textContent = r.error; return; }
+    msg.textContent = 'Password changed. You’re signed in.';
+    window.setTimeout(() => void afterSignIn(), 900);
+  };
+}
 /** Settings → Saves: the cloud backup status, the recovery code, and restoring from it. */
 function cloudHtml() {
   const st = cloudState(), at = lastBackup();
@@ -1267,8 +1384,8 @@ function cloudHtml() {
     : st === 'error' ? `Couldn’t reach the cloud just now; it keeps trying.${at ? ` Last backup ${ago(at)}.` : ''}`
     : at ? `☁️ Backed up ${ago(at)}. It backs up every few minutes and when you leave the game.` : '☁️ Backs up every few minutes and when you leave the game.';
   return `<h5>Cloud backup</h5>
-      <div class="cloud-box ${codeCopied() ? '' : 'todo'}"><p class="sub small">${line}</p>
-        ${st === 'off' ? '' : `<p class="sub small">${codeCopied() ? 'Your recovery code brings this game back on any device.' : '<b>Copy your recovery code and keep it somewhere safe</b> (notes, a message to yourself). If this phone is lost or Safari clears its data, it’s the only way to get this game back.'}</p>`}
+      <div class="cloud-box ${codeCopied() || signedIn() ? '' : 'todo'}"><p class="sub small">${line}</p>
+        ${st === 'off' || signedIn() ? '' : `<p class="sub small">${codeCopied() ? 'Your recovery code brings this game back on any device.' : '<b>Copy your recovery code and keep it somewhere safe</b> (notes, a message to yourself). If this phone is lost or Safari clears its data, it’s the only way to get this game back.'}</p>`}
         <div class="row">${st === 'off' ? '' : '<button class="btn grow" data-action="cloud-code">Recovery code</button>'}<button class="btn ghost grow" data-action="cloud-restore">Restore from cloud</button></div></div>`;
 }
 function openRecoveryCode() {

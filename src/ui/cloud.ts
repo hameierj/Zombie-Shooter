@@ -6,6 +6,8 @@
 import { game } from '../core/state.ts';
 import { supa, LIVE_SITE } from './leader.ts';
 import { log } from '../core/log.ts';
+import { signedIn, token } from './auth.ts';
+import type { SaveData } from '../core/state.ts';
 
 const EVERY_MS = 3 * 60_000;
 // tests can switch it on for a local copy, with every request to the database intercepted
@@ -16,6 +18,49 @@ export type CloudState = 'off' | 'missing' | 'idle' | 'ok' | 'older' | 'error';
 let state: CloudState = ON ? 'idle' : 'off';
 let lastSentAt = 0, lastSentPlay = -1, busy = false, missingUntil = 0;
 export const cloudState = () => state;
+// signed in: the same uploads also go to the account (docs/accounts.sql), so the game shows up in the account's list
+export type AccountState = 'none' | 'idle' | 'ok' | 'older' | 'missing' | 'error';
+let acct: AccountState = 'idle', acctAt = 0, acctMissingUntil = 0;
+export const accountState = (): AccountState => (signedIn() ? acct : 'none');
+export const accountAt = () => acctAt;
+const meta = (s: SaveData) => ({ name: s.player?.name ?? '', best: Math.max(s.bestHorde ?? 0, s.hordes ?? 0), runs: s.prestige?.runs ?? 0 });
+/** Save one game (as a save code) to the signed-in account. Its id is the game's own cloud id. */
+export async function accountBackup(code: string, s: SaveData, leaving = false): Promise<AccountState> {
+  if (!ON || !signedIn() || !s.cloud?.id || Date.now() < acctMissingUntil) return accountState();
+  const t = await token();
+  if (!t) return 'none';
+  try {
+    const r = await supa('rpc/account_backup', { method: 'POST', keepalive: leaving, headers: { Authorization: `Bearer ${t}` },
+      body: JSON.stringify({ p_save_id: s.cloud.id, p_save: code, p_play: Math.floor(s.playSec ?? 0), p_meta: meta(s) }) });
+    if (r.status === 404) { acctMissingUntil = Date.now() + 10 * 60_000; return (acct = 'missing'); }
+    if (!r.ok) { log('warn', `account backup failed: HTTP ${r.status}`); return (acct = 'error'); }
+    const res = (await r.json()) as string;
+    if (res === 'older') return (acct = 'older');
+    if (res === 'ok') acctAt = Date.now();
+    return (acct = 'ok');
+  } catch (e) { log('warn', `account backup failed: ${e instanceof Error ? e.message : String(e)}`); return (acct = 'error'); }
+}
+export interface AccountGame { save_id: string; play_sec: number; meta: { name?: string; best?: number; runs?: number }; updated_at: string }
+/** The signed-in account's games, most recently played first. */
+export async function accountGames(): Promise<AccountGame[] | { error: string }> {
+  const t = await token();
+  if (!t) return { error: 'Sign in again to see your games.' };
+  try {
+    const r = await supa('account_saves?select=save_id,play_sec,meta,updated_at&order=updated_at.desc', { headers: { Authorization: `Bearer ${t}` } });
+    if (r.status === 404) return { error: 'Accounts aren’t switched on yet on the server.' };
+    if (!r.ok) return { error: `Couldn’t load your games (HTTP ${r.status}).` };
+    return (await r.json()) as AccountGame[];
+  } catch { return { error: 'Couldn’t reach the server. Check your connection.' }; }
+}
+export async function accountGame(id: string): Promise<string | { error: string }> {
+  const t = await token();
+  if (!t) return { error: 'Sign in again first.' };
+  try {
+    const r = await supa(`account_saves?select=save&save_id=eq.${encodeURIComponent(id)}`, { headers: { Authorization: `Bearer ${t}` } });
+    const rows = r.ok ? ((await r.json()) as { save: string }[]) : [];
+    return rows[0]?.save ?? { error: 'That game couldn’t be loaded.' };
+  } catch { return { error: 'Couldn’t reach the server. Check your connection.' }; }
+}
 
 /** This save's backup credentials, created the first time they're needed. */
 function creds() {
@@ -24,6 +69,8 @@ function creds() {
   return s.cloud!;
 }
 /** The code that restores this save anywhere. */
+/** Make sure a save (from a slot) has its cloud id, so it can be saved to the account. Returns true if it was added. */
+export function ensureCloudId(s: SaveData) { if (s.cloud?.id && s.cloud?.key) return false; s.cloud = { id: crypto.randomUUID(), key: rnd(20) }; return true; }
 export function recoveryCode() { const c = creds(); return `ZI1-${c.id}-${c.key}`; }
 export function markCodeCopied() { creds().copied = true; game.save(); }
 export const codeCopied = () => !!game.s.cloud?.copied;
@@ -36,6 +83,7 @@ export async function backupNow(force = false, leaving = false) {
   if (!force && play === lastSentPlay) return;   // nothing played since the last upload
   const c = creds();
   busy = true;
+  if (signedIn()) void accountBackup(game.exportSave(), game.s, leaving);
   try {
     const r = await supa('rpc/backup_save', { method: 'POST', keepalive: leaving,
       body: JSON.stringify({ p_id: c.id, p_key: c.key, p_save: game.exportSave(), p_play: play }) });
@@ -72,5 +120,5 @@ export function initCloud() {
   window.setTimeout(() => void backupNow(true), 20_000);   // soon after starting, so a new device is covered quickly
   window.setInterval(() => { if (!document.hidden && Date.now() - lastSentAt >= EVERY_MS) void backupNow(); }, 30_000);
   document.addEventListener('visibilitychange', () => { if (document.hidden) void backupNow(false, true); });
-  game.on((evt) => { if (evt === 'reset') { lastSentPlay = -1; state = 'idle'; } });   // a different save: its own backup
+  game.on((evt) => { if (evt === 'reset') { lastSentPlay = -1; state = 'idle'; acct = 'idle'; acctAt = 0; } });   // a different save: its own backup
 }
