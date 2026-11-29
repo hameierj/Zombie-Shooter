@@ -89,9 +89,9 @@ export function myEntry(): Entry | null {
  * is the project's public key by design: the database only allows reading the board and submitting your own row. */
 const SUPA_URL = 'https://yeigxhkozedgymktunkj.supabase.co';
 const SUPA_KEY = 'sb_publishable_LYuhi1OSn4qsiUNAQ_4znw_L1zKTwdp';
-const supa = (path: string, init: RequestInit = {}) => fetch(`${SUPA_URL}/rest/v1/${path}`, { ...init, headers: { apikey: SUPA_KEY, 'Content-Type': 'application/json', ...(init.headers ?? {}) } });
+export const supa = (path: string, init: RequestInit = {}) => fetch(`${SUPA_URL}/rest/v1/${path}`, { ...init, headers: { apikey: SUPA_KEY, 'Content-Type': 'application/json', ...(init.headers ?? {}) } });
 /** Only the published game submits scores (never a local test or dev server). */
-const LIVE_SITE = typeof location !== 'undefined' && location.hostname.endsWith('github.io');
+export const LIVE_SITE = typeof location !== 'undefined' && location.hostname.endsWith('github.io');
 const LEGACY = ['hordes', 'tier', 'kills', 'bosses', 'runs'];
 let v2 = true;   // false if the database hasn't had the stats upgrade yet (then only the original columns exist)
 let v2Retry = 0;   // …and it's tried again every few minutes, so a game left open across the upgrade picks it up

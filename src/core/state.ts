@@ -44,6 +44,9 @@ export interface SaveData {
   headshots?: number;
   /** The commander's name for the leaderboard (chosen in the cutscene after Horde 1). */
   player?: { id: string; name: string; secret?: string };
+  /** Cloud backup credentials for this save (src/ui/cloud.ts): its own id and key, the last backup time, and whether
+   * the player has copied the recovery code. Kept through prestige; a new game or wipe gets new ones. */
+  cloud?: { id: string; key: string; at?: number; copied?: boolean };
   /** Auto-buy (free after Horde 10): each category is switched on or off on its own, from the map. */
   auto?: { on?: boolean; zombies: boolean; units: boolean; globals: boolean; tree?: boolean; ults?: boolean };
   /** The ultimate weapon last chosen for each unit type (kept through prestige; auto-evolve uses it). */
@@ -792,9 +795,9 @@ export class Game {
       const d = M.perkById(id);
       for (let i = 0; i < n; i++) { const lv = M.plv(p, id), c = M.perkCost(d, lv); if (M.perkMaxed(d, lv) || p.points < c) break; p.points -= c; p.perks[id] = lv + 1; }
     }
-    const autoEarned = this.autoUnlocked, auto = this.s.auto, playSec = this.s.playSec, tut = this.s.tut, kills = this.s.kills, bossKills = this.s.bossKills, bestHorde = Math.max(this.s.bestHorde ?? 0, this.s.hordes), bestTier = Math.max(this.s.bestTier ?? 0, M.bestTier(this.s.strains)), hordeTimes = this.s.hordeTimes, tracks = this.s.tracks, radio = this.s.radio, ultPicks = this.s.ultPicks, player = this.s.player, earnedDna = this.s.earnedDna, bestCombo = this.s.bestCombo, headshots = this.s.headshots;
+    const autoEarned = this.autoUnlocked, auto = this.s.auto, playSec = this.s.playSec, tut = this.s.tut, kills = this.s.kills, bossKills = this.s.bossKills, bestHorde = Math.max(this.s.bestHorde ?? 0, this.s.hordes), bestTier = Math.max(this.s.bestTier ?? 0, M.bestTier(this.s.strains)), hordeTimes = this.s.hordeTimes, tracks = this.s.tracks, radio = this.s.radio, ultPicks = this.s.ultPicks, player = this.s.player, earnedDna = this.s.earnedDna, bestCombo = this.s.bestCombo, headshots = this.s.headshots, cloud = this.s.cloud;
     this.s = freshSave();
-    this.s.prestige = p; this.s.autoEarned = autoEarned; this.s.auto = auto; this.s.playSec = playSec; this.s.tut = tut; this.s.kills = kills; this.s.bossKills = bossKills; this.s.bestHorde = bestHorde; this.s.bestTier = bestTier; this.s.hordeTimes = hordeTimes; this.s.tracks = tracks; this.s.radio = radio; this.s.runSec = 0; this.s.ultPicks = ultPicks; this.s.runStart = playSec; this.s.player = player; this.s.earnedDna = earnedDna; this.s.bestCombo = bestCombo; this.s.headshots = headshots;
+    this.s.prestige = p; this.s.autoEarned = autoEarned; this.s.auto = auto; this.s.playSec = playSec; this.s.tut = tut; this.s.kills = kills; this.s.bossKills = bossKills; this.s.bestHorde = bestHorde; this.s.bestTier = bestTier; this.s.hordeTimes = hordeTimes; this.s.tracks = tracks; this.s.radio = radio; this.s.runSec = 0; this.s.ultPicks = ultPicks; this.s.runStart = playSec; this.s.player = player; this.s.earnedDna = earnedDna; this.s.bestCombo = bestCombo; this.s.headshots = headshots; this.s.cloud = cloud;
     this.applyHeadStart();
     if (this.autoOpen('drums')) { this.s.alloc = [Game.DRUMS]; this.s.freeAlloc = [Game.DRUMS]; }   // War Drums, pre-installed
     this.fxCache = null; this.syncLive();

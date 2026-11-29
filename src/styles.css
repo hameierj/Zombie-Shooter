@@ -1606,3 +1606,7 @@ body:has(#nudge.in) #toasts { bottom: calc(var(--tabs-h) + 12px + var(--nudge-h,
 #hud-dna.rate b { color: #9ff0b9; }
 /* Graphics preset (Settings) */
 .seg.gfx-seg { grid-template-columns: repeat(4, 1fr); margin: 2px 0 10px; }
+/* Settings → Saves → Cloud backup */
+.cloud-box { padding: 10px 12px; margin-bottom: 12px; border-radius: 12px; border: 1px solid var(--line); background: rgba(255,255,255,.03); }
+.cloud-box.todo { border-color: rgba(255,211,77,.55); background: rgba(255,211,77,.07); }
+.cloud-box p { margin: 0 0 8px; }

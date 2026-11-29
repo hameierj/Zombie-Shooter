@@ -7,6 +7,7 @@ import { evoUp, playEvolution, setEvoNotice } from './evolve.ts';
 import { coachUp } from './tutorial.ts';
 import { canRename, commanderScene, getPlayer, leaderboardHtml, leaderboardPageHtml, maybeCommanderScene, maybeSoundtrackScene, checkRecords, partyDone, recordsPending, resetRecords, sendReport, syncBoard, syncRecords, takeRecords } from './leader.ts';
 import { celebrate } from './party.ts';
+import { cloudState, codeCopied, fetchBackup, initCloud, lastBackup, markCodeCopied, recoveryCode } from './cloud.ts';
 import { titleUp } from './title.ts';
 import { showRanges, setShowRanges, showFps, setShowFps, skipAnims, setSkipAnims, graphics, setGraphics, type Graphics } from '../core/prefs';
 import { getFxLevel } from '../game/BattleScene.ts';
@@ -199,6 +200,7 @@ export function initUI() {
   refresh();
   setInterval(refresh, 300);
   setInterval(tickNudge, 500);
+  initCloud();
   // toasts sit just above the hint card when it's showing (see #toasts in styles.css), so they need its real height
   new ResizeObserver(() => document.body.style.setProperty('--nudge-h', `${$('#nudge').offsetHeight}px`)).observe($('#nudge'));
   setInterval(tickCombo, 100);
@@ -401,6 +403,8 @@ function act(d: ActionData): boolean {
     case 'ult-open': openUlt(cls); break;
     case 'ult-pick': if (game.evolveUnit(cls, arg === '1' ? 1 : 0)) closeModal(); else openUlt(cls); break;
     case 'export': exportSave(); break;
+    case 'cloud-code': openRecoveryCode(); break;
+    case 'cloud-restore': openCloudRestore(); break;
     case 'saves': openSettings(); break;
     case 'slot-play': playSlot(arg); break;
     case 'slot-load': slotAction('load', arg); break;
@@ -1071,6 +1075,7 @@ function openSettings() {
       <button class="btn grow newgame" data-action="new-game">＋ Start a new game</button>
       <p class="sub small">Your game saves automatically. Each slot holds its own game: switch any time, and the one you leave is kept where it was.</p>
       <div class="slots">${[...SLOTS, 'backup'].map(slotHtml).join('')}</div>
+      ${cloudHtml()}
       <h5>Move to another device</h5>
       <div class="row"><button class="btn ghost grow" data-action="export">Copy save code</button><button class="btn ghost grow" data-action="import">Paste save code</button></div>
     </section>
@@ -1252,6 +1257,46 @@ function slotAction(kind: string, id: string) {
   } else if (kind === 'clear') {
     confirmBox(`Delete ${slotName(id)}?`, `${sum && sum !== 'bad' ? `<b>${sum.line}</b> will be deleted.` : 'This save will be deleted.'} Your current game is not affected.`, 'Delete', 'slot-clear-yes', id, true);
   }
+}
+/** Settings → Saves: the cloud backup status, the recovery code, and restoring from it. */
+function cloudHtml() {
+  const st = cloudState(), at = lastBackup();
+  const line = st === 'off' ? 'Only the published game backs up to the cloud.'
+    : st === 'missing' ? 'Cloud backups aren’t switched on yet on the server.'
+    : st === 'older' ? '⚠️ The cloud holds this game further along than this copy (maybe an older backup was loaded). Restore from the cloud to get it back, or keep playing: it backs up again once this copy passes it.'
+    : st === 'error' ? `Couldn’t reach the cloud just now; it keeps trying.${at ? ` Last backup ${ago(at)}.` : ''}`
+    : at ? `☁️ Backed up ${ago(at)}. It backs up every few minutes and when you leave the game.` : '☁️ Backs up every few minutes and when you leave the game.';
+  return `<h5>Cloud backup</h5>
+      <div class="cloud-box ${codeCopied() ? '' : 'todo'}"><p class="sub small">${line}</p>
+        ${st === 'off' ? '' : `<p class="sub small">${codeCopied() ? 'Your recovery code brings this game back on any device.' : '<b>Copy your recovery code and keep it somewhere safe</b> (notes, a message to yourself). If this phone is lost or Safari clears its data, it’s the only way to get this game back.'}</p>`}
+        <div class="row">${st === 'off' ? '' : '<button class="btn grow" data-action="cloud-code">Recovery code</button>'}<button class="btn ghost grow" data-action="cloud-restore">Restore from cloud</button></div></div>`;
+}
+function openRecoveryCode() {
+  const code = recoveryCode();
+  openModal(`<h3>Your recovery code</h3><p class="sub small">Keep this somewhere safe. On any device, <b>Settings → Saves → Restore from cloud</b> and paste it to get this game back. Anyone with the code can load this game, so don’t share it.</p>
+    <textarea readonly class="code" rows="3">${code}</textarea>
+    <div class="row"><button class="btn ghost grow" data-action="settings">Back</button><button class="btn grow" id="copy-rc">Copy</button></div>`);
+  const ta = $<HTMLTextAreaElement>('textarea.code');
+  $('#copy-rc').onclick = () => {
+    const done = () => { $('#copy-rc').textContent = 'Copied ✓'; markCodeCopied(); };
+    if (navigator.clipboard) navigator.clipboard.writeText(code).then(done).catch(() => { ta.select(); document.execCommand('copy'); done(); });
+    else { ta.select(); document.execCommand('copy'); done(); }
+  };
+}
+function openCloudRestore() {
+  openModal(`<h3>Restore from cloud</h3><p class="sub small">Paste a recovery code (it starts with <b>ZI1-</b>). The game you’re playing now is kept in the Backup slot first.</p>
+    <textarea class="code" id="rc-in" rows="3" placeholder="ZI1-…"></textarea>
+    <p class="sub small" id="rc-msg"></p>
+    <div class="row"><button class="btn ghost grow" data-action="settings">Back</button><button class="btn grow" id="rc-go">Restore</button></div>`);
+  const go = $<HTMLButtonElement>('#rc-go'), msg = $('#rc-msg');
+  go.onclick = async () => {
+    go.disabled = true; msg.textContent = 'Fetching your backup…';
+    const r = await fetchBackup($<HTMLTextAreaElement>('#rc-in').value);
+    go.disabled = false;
+    if ('error' in r) { msg.textContent = r.error; return; }
+    try { Game.decode(r.save); } catch { msg.textContent = 'The backup was found but couldn’t be read.'; return; }
+    loadCode(r.save, 'the cloud backup');
+  };
 }
 function exportSave() {
   const code = game.exportSave();
